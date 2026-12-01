@@ -6,16 +6,21 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestCloneFile checks that a clone holds src's bytes with the requested
-// permissions, stays independent of src, and refuses a symlink or an existing
+// permissions and src's modification time, stays independent of src, and refuses a symlink or an existing
 // destination.
 func TestCloneFile(t *testing.T) {
 	// Write a source file and clone it.
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
 	if err := os.WriteFile(src, []byte("shared bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(src, old, old); err != nil {
 		t.Fatal(err)
 	}
 	err := CloneFile(dst, src, 0o755)
@@ -33,6 +38,9 @@ func TestCloneFile(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o755 {
 		t.Fatalf("clone mode %v, want 0755", info.Mode().Perm())
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatalf("clone mtime %v, want %v", info.ModTime(), old)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil || !bytes.Equal(got, []byte("shared bytes")) {

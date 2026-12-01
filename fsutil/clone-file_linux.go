@@ -12,11 +12,13 @@ import (
 // CloneFile makes dst a copy-on-write clone of the regular file src with
 // permissions perm, sharing src's blocks until either file is written.
 //
-// It never copies bytes and never follows a symlink at src. dst must not
-// exist. When the filesystem cannot clone, such as ext4, tmpfs or a clone
-// across filesystems, errors.Is(err, errors.ErrUnsupported) holds and dst is
-// not left behind. On Linux this is the FICLONE ioctl, which XFS with
-// reflink=1 and Btrfs support.
+// dst keeps src's modification time, as clonefile(2) does on macOS, so a
+// clone stays older than any index written after it and Git does not treat
+// its stat data as racy. It never copies bytes and never follows a symlink at
+// src. dst must not exist. When the filesystem cannot clone, such as ext4,
+// tmpfs or a clone across filesystems, errors.Is(err, errors.ErrUnsupported)
+// holds and dst is not left behind. On Linux this is the FICLONE ioctl, which
+// XFS with reflink=1 and Btrfs support.
 func CloneFile(dst, src string, perm os.FileMode) error {
 	// Open the source without following a symlink or blocking on a FIFO.
 	in, err := os.OpenFile(src, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -38,6 +40,14 @@ func CloneFile(dst, src string, perm os.FileMode) error {
 		return err
 	}
 	err = unix.IoctlFileClone(int(out.Fd()), int(in.Fd()))
+	if err == nil {
+		// Carry src's mtime onto the clone and leave its atime alone.
+		times := []unix.Timespec{
+			{Nsec: unix.UTIME_OMIT},
+			unix.NsecToTimespec(info.ModTime().UnixNano()),
+		}
+		err = unix.UtimesNanoAt(unix.AT_FDCWD, dst, times, unix.AT_SYMLINK_NOFOLLOW)
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
