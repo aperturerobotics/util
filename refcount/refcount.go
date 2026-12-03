@@ -294,6 +294,10 @@ func (r *RefCount[T]) WaitWithReleased(ctx context.Context, released func()) (pr
 	var currResolved bool
 	var currNonce uint32
 	var callReleasedOnce sync.Once
+	// refSet is closed once ref is assigned. AddRef can call the callback
+	// before it returns, and a later state change under r.mtx can start the
+	// release goroutine before the assignment below is visible to it.
+	refSet := make(chan struct{})
 	var ref *Ref[T]
 	ref = r.AddRef(func(resolved bool, val T, err error) {
 		// note: r.mtx is held while calling this function.
@@ -302,6 +306,7 @@ func (r *RefCount[T]) WaitWithReleased(ctx context.Context, released func()) (pr
 			if !resolved || r.nonce != currNonce {
 				callReleasedOnce.Do(func() {
 					go func() {
+						<-refSet
 						ref.Release()
 						if released != nil {
 							released()
@@ -317,6 +322,7 @@ func (r *RefCount[T]) WaitWithReleased(ctx context.Context, released func()) (pr
 			prom.SetResult(val, err)
 		}
 	})
+	close(refSet)
 	return prom, ref
 }
 

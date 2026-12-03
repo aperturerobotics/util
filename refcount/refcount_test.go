@@ -169,6 +169,36 @@ func TestRefCount_WaitWithReleased(t *testing.T) {
 	ref.Release()
 }
 
+// TestRefCount_WaitWithReleasedClearRace clears the context while
+// WaitWithReleased adds its ref to an already resolved value. The release
+// goroutine that the clear starts must see the returned ref. Run with -race.
+func TestRefCount_WaitWithReleasedClearRace(t *testing.T) {
+	ctx := context.Background()
+	rc := NewRefCount(nil, false, nil, nil, func(ctx context.Context, released func()) (*bool, func(), error) {
+		ret := true
+		return &ret, func() {}, nil
+	})
+	hold := rc.AddRef(nil)
+	defer hold.Release()
+
+	for range 200 {
+		rc.SetContext(ctx)
+		_, waitRef, err := rc.Wait(ctx)
+		if err != nil {
+			t.Fatal(err.Error())
+		}
+		waitRef.Release()
+		cleared := make(chan struct{})
+		go func() {
+			rc.ClearContext()
+			close(cleared)
+		}()
+		_, ref := rc.WaitWithReleased(ctx, nil)
+		<-cleared
+		ref.Release()
+	}
+}
+
 // TestRefCount_KeepUnref tests the RefCount keep unreferenced flag.
 func TestRefCount_KeepUnref(t *testing.T) {
 	ctx := context.Background()
