@@ -23,96 +23,111 @@ type RWMutex struct {
 	writeWaiting int
 }
 
+// rwMutexHold is one Lock or TryLock request and its release function.
+type rwMutexHold struct {
+	m     *RWMutex
+	write bool
+	// status tracks the request through waiting, holding and released states.
+	// 0: waiting for lock
+	// 1: locked
+	// 2: unlocked (released)
+	status atomic.Int32
+}
+
+// release releases a held slot or withdraws a waiting writer. Safe to call
+// more than once; only the first call has an effect.
+func (h *rwMutexHold) release() {
+	pre := h.status.Swap(2)
+	if pre == 2 {
+		return
+	}
+
+	// Publish changes that allow another waiting request to proceed.
+	m := h.m
+	l := m.bcast.Lock()
+	if pre == 0 {
+		// 0: waiting for lock
+		if h.write {
+			m.writeWaiting--
+			if m.writeWaiting == 0 && !m.writing {
+				l.Broadcast()
+			}
+		}
+	} else {
+		// 1: we have the lock
+		if h.write {
+			m.writing = false
+		} else {
+			m.nreaders--
+		}
+		l.Broadcast()
+	}
+	l.Unlock()
+}
+
 // Lock attempts to hold a lock on the RWMutex.
 // Returns a lock release function or an error.
 // A single writer OR many readers can hold Lock at a time.
 // If a writer is waiting to lock, readers will wait for it.
+//
+// An uncontended Lock and its release allocate only the request and its
+// release function: the broadcast lock is held through a Locked guard rather
+// than callbacks, and a wait channel is made only when the request must wait.
 func (m *RWMutex) Lock(ctx context.Context, write bool) (func(), error) {
-	// Track this request through waiting, holding and released states.
-	// 0: waiting for lock
-	// 1: locked
-	// 2: unlocked (released)
-	var status atomic.Int32
+	// Try to take the lock, or register as waiting.
+	h := &rwMutexHold{m: m, write: write}
 	var waitCh <-chan struct{}
-	m.bcast.HoldLock(func(_ func(), getWaitCh func() <-chan struct{}) {
-		if write {
-			if m.nreaders != 0 || m.writing {
-				m.writeWaiting++
-				waitCh = getWaitCh()
-			} else {
-				m.writing = true
-				status.Store(1)
-			}
-		} else if !m.writing && m.writeWaiting == 0 {
-			m.nreaders++
-			status.Store(1)
+	l := m.bcast.Lock()
+	if write {
+		if m.nreaders != 0 || m.writing {
+			m.writeWaiting++
+			waitCh = l.WaitCh()
 		} else {
-			waitCh = getWaitCh()
+			m.writing = true
+			h.status.Store(1)
 		}
-	})
-
-	// Release a held slot or withdraw this request from the waiting writers.
-	release := func() {
-		pre := status.Swap(2)
-		if pre == 2 {
-			return
-		}
-
-		// Publish changes that allow another waiting request to proceed.
-		m.bcast.HoldLock(func(broadcast func(), _ func() <-chan struct{}) {
-			if pre == 0 {
-				// 0: waiting for lock
-				if write {
-					m.writeWaiting--
-					if m.writeWaiting == 0 && !m.writing {
-						broadcast()
-					}
-				}
-			} else {
-				// 1: we have the lock
-				if write {
-					m.writing = false
-				} else {
-					m.nreaders--
-				}
-				broadcast()
-			}
-		})
+	} else if !m.writing && m.writeWaiting == 0 {
+		m.nreaders++
+		h.status.Store(1)
+	} else {
+		waitCh = l.WaitCh()
 	}
+	l.Unlock()
 
 	// fast path: we locked the mutex
-	if status.Load() == 1 {
-		return release, nil
+	if h.status.Load() == 1 {
+		return h.release, nil
 	}
 
 	// slow path: watch for changes
 	for {
 		select {
 		case <-ctx.Done():
-			release()
+			h.release()
 			return nil, context.Canceled
 		case <-waitCh:
 		}
 
-		m.bcast.HoldLock(func(broadcast func(), getWaitCh func() <-chan struct{}) {
-			if write {
-				if m.nreaders == 0 && !m.writing {
-					m.writeWaiting--
-					m.writing = true
-					status.Store(1)
-				} else {
-					waitCh = getWaitCh()
-				}
-			} else if !m.writing && m.writeWaiting == 0 {
-				m.nreaders++
-				status.Store(1)
+		// Retry under the broadcast lock, or wait for the next change.
+		l := m.bcast.Lock()
+		if write {
+			if m.nreaders == 0 && !m.writing {
+				m.writeWaiting--
+				m.writing = true
+				h.status.Store(1)
 			} else {
-				waitCh = getWaitCh()
+				waitCh = l.WaitCh()
 			}
-		})
+		} else if !m.writing && m.writeWaiting == 0 {
+			m.nreaders++
+			h.status.Store(1)
+		} else {
+			waitCh = l.WaitCh()
+		}
+		l.Unlock()
 
-		if status.Load() == 1 {
-			return release, nil
+		if h.status.Load() == 1 {
+			return h.release, nil
 		}
 	}
 }
@@ -122,40 +137,28 @@ func (m *RWMutex) Lock(ctx context.Context, write bool) (func(), error) {
 // A single writer OR many readers can hold Lock at a time.
 // If a writer is waiting to lock, readers will wait for it.
 func (m *RWMutex) TryLock(write bool) (func(), bool) {
-	var unlocked atomic.Bool
-	m.bcast.HoldLock(func(broadcast func(), getWaitCh func() <-chan struct{}) {
-		if write {
-			if m.nreaders != 0 || m.writing {
-				unlocked.Store(true)
-			} else {
-				m.writing = true
-			}
-		} else if !m.writing && m.writeWaiting == 0 {
-			m.nreaders++
-		} else {
-			unlocked.Store(true)
+	// Take the lock only if no other request blocks it.
+	locked := false
+	l := m.bcast.Lock()
+	if write {
+		if m.nreaders == 0 && !m.writing {
+			m.writing = true
+			locked = true
 		}
-	})
+	} else if !m.writing && m.writeWaiting == 0 {
+		m.nreaders++
+		locked = true
+	}
+	l.Unlock()
 
 	// we failed to lock the mutex
-	if unlocked.Load() {
+	if !locked {
 		return nil, false
 	}
 
-	return func() {
-		if unlocked.Swap(true) {
-			return
-		}
-
-		m.bcast.HoldLock(func(broadcast func(), _ func() <-chan struct{}) {
-			if write {
-				m.writing = false
-			} else {
-				m.nreaders--
-			}
-			broadcast()
-		})
-	}, true
+	h := &rwMutexHold{m: m, write: write}
+	h.status.Store(1)
+	return h.release, true
 }
 
 // Locker returns an RWMutexLocker that uses context.Background to write lock the RWMutex.
