@@ -37,6 +37,7 @@ type rwMutexHold struct {
 // release releases a held slot or withdraws a waiting writer. Safe to call
 // more than once; only the first call has an effect.
 func (h *rwMutexHold) release() {
+	// Mark the request released, returning if an earlier call already did.
 	pre := h.status.Swap(2)
 	if pre == 2 {
 		return
@@ -156,6 +157,7 @@ func (m *RWMutex) TryLock(write bool) (func(), bool) {
 		return nil, false
 	}
 
+	// Return the release of the held slot.
 	h := &rwMutexHold{m: m, write: write}
 	h.status.Store(1)
 	return h.release, true
