@@ -4,17 +4,17 @@ go 1.27.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/aperturerobotics/common v0.38.4 // master
-	github.com/aperturerobotics/fastjson v0.1.2-0.20261024220211-b654d1d5b5aa
-	github.com/aperturerobotics/fsnotify v1.9.1-0.20261007093243-45a75ed654f0 // master
-	github.com/aperturerobotics/protobuf-go-lite v0.19.1-0.20261028131920-f644656fc4a7 // latest
+	github.com/aperturerobotics/common v0.39.0 // master
+	github.com/aperturerobotics/fastjson v0.1.2-0.20261224034612-c76a9a78d167
+	github.com/aperturerobotics/fsnotify v1.9.1-0.20261120090407-765f22ccaa33 // master
+	github.com/aperturerobotics/protobuf-go-lite v0.20.0 // latest
 	github.com/pkg/errors v0.9.1
 	github.com/sirupsen/logrus v1.10.2
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
-	github.com/aperturerobotics/abseil-cpp v0.0.0-20260131110040-4bb56e2f9017 // indirect
+	github.com/aperturerobotics/abseil-cpp v0.0.0-20261118220503-715c128d7a7c // indirect
 	github.com/aperturerobotics/cli v1.2.0 // indirect
 	github.com/aperturerobotics/go-protoc-gen-prost v0.0.0-20261024221648-a1c7ae9a2bb8 // indirect
 	github.com/aperturerobotics/go-protoc-wasi v0.0.0-20261024220153-869f5fcfca4f // indirect
