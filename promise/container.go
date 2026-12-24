@@ -77,12 +77,16 @@ func (p *PromiseContainer[T]) Await(ctx context.Context) (val T, err error) {
 		if valErr == nil {
 			return val, nil
 		}
-		if valErr == context.Canceled {
-			if ctx.Err() != nil {
-				return val, context.Canceled
-			}
-		} else {
+		if valErr != context.Canceled {
 			return val, valErr
+		}
+
+		// The promise was replaced, or it holds context.Canceled itself. Wait
+		// for the replacement, which has already closed waitCh in the first case.
+		select {
+		case <-ctx.Done():
+			return val, context.Canceled
+		case <-waitCh:
 		}
 	}
 }
@@ -115,12 +119,21 @@ func (p *PromiseContainer[T]) AwaitWithErrCh(ctx context.Context, errCh <-chan e
 		if valErr == nil {
 			return val, nil
 		}
-		if valErr == context.Canceled {
-			if ctx.Err() != nil {
+		if valErr != context.Canceled {
+			return val, valErr
+		}
+
+		// The promise was replaced, or it holds context.Canceled itself. Wait
+		// for the replacement, which has already closed waitCh in the first case.
+		select {
+		case <-ctx.Done():
+			return val, context.Canceled
+		case err, ok := <-errCh:
+			if !ok {
 				return val, context.Canceled
 			}
-		} else {
-			return val, valErr
+			return val, err
+		case <-waitCh:
 		}
 	}
 }
@@ -154,12 +167,18 @@ func (p *PromiseContainer[T]) AwaitWithCancelCh(ctx context.Context, cancelCh <-
 		if valErr == nil {
 			return val, nil
 		}
-		if valErr == context.Canceled {
-			if ctx.Err() != nil {
-				return val, context.Canceled
-			}
-		} else {
+		if valErr != context.Canceled {
 			return val, valErr
+		}
+
+		// The promise was replaced, or it holds context.Canceled itself. Wait
+		// for the replacement, which has already closed waitCh in the first case.
+		select {
+		case <-ctx.Done():
+			return val, context.Canceled
+		case <-cancelCh:
+			return val, nil
+		case <-waitCh:
 		}
 	}
 }
